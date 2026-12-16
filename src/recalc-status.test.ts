@@ -1,0 +1,126 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
+import app from "./index.js"
+
+// pfire-docs #312 — GET /api/admin/recalc/status proxies wallets'
+// /internal/recalc-status. The route sits behind the admin JWT + group gate
+// (admin.use("*") in index.ts), so the interesting cases are the upstream
+// ones: passthrough, unreachable → 502, non-2xx → 502, non-JSON → 502,
+// unconfigured URL → 502.
+
+const adminHeaders = {
+  "X-User-Id": "admin-1",
+  "X-User-Email": "admin@example.com",
+  "X-User-Groups": "portfoliost_admin",
+}
+
+const FIXTURE = {
+  generatedAt: "2026-12-16T21:00:00.000Z",
+  runner: {
+    active: { portfolioId: "11111111-1111-1111-1111-111111111111", startedAt: "2026-12-16T20:59:58.000Z" },
+    queued: [{ portfolioId: "22222222-2222-2222-2222-222222222222", enqueuedAt: "2026-12-16T20:59:50.000Z" }],
+    gracePending: ["33333333-3333-3333-3333-333333333333"],
+  },
+  portfolios: [
+    {
+      portfolioId: "11111111-1111-1111-1111-111111111111",
+      name: "Transakcje",
+      backfill: {
+        status: "pending" as const,
+        startedAt: "2026-12-16T20:59:58.000Z",
+        completedAt: null,
+        errorMessage: null,
+      },
+      charting: { status: "stale" as const, dirtyFrom: "2026-01-15", version: 4, updatedAt: "2026-12-16T20:30:00.000Z" },
+    },
+  ],
+}
+
+describe("GET /api/admin/recalc/status (pfire-docs #312)", () => {
+  let origFetch: typeof globalThis.fetch
+  let origWalletsUrl: string | undefined
+
+  beforeEach(() => {
+    origFetch = globalThis.fetch
+    origWalletsUrl = process.env.API_WALLETS_URL
+    process.env.API_WALLETS_URL = "http://wallets-test:3000"
+  })
+
+  afterEach(() => {
+    globalThis.fetch = origFetch
+    if (origWalletsUrl !== undefined) process.env.API_WALLETS_URL = origWalletsUrl
+    else delete process.env.API_WALLETS_URL
+  })
+
+  it("rejects missing auth", async () => {
+    const res = await app.request("/api/admin/recalc/status")
+    expect(res.status).toBe(401)
+  })
+
+  it("passes the wallets response through untouched", async () => {
+    const urls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(typeof input === "string" ? input : (input as Request).url)
+      return new Response(JSON.stringify(FIXTURE), {
+        headers: { "content-type": "application/json" },
+      })
+    }) as typeof fetch
+
+    const res = await app.request("/api/admin/recalc/status", { headers: adminHeaders })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(FIXTURE)
+    expect(urls).toEqual(["http://wallets-test:3000/internal/recalc-status"])
+  })
+
+  it("returns 502 when wallets is unreachable", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    globalThis.fetch = (async () => {
+      throw new Error("ECONNREFUSED")
+    }) as typeof fetch
+
+    const res = await app.request("/api/admin/recalc/status", { headers: adminHeaders })
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: "Upstream unavailable" })
+    expect(errSpy).toHaveBeenCalled()
+    errSpy.mockRestore()
+  })
+
+  it("returns 502 when wallets answers non-2xx", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: "Internal error" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch
+
+    const res = await app.request("/api/admin/recalc/status", { headers: adminHeaders })
+    expect(res.status).toBe(502)
+    const body = await res.json()
+    expect(body.error).toContain("500")
+    expect(errSpy).toHaveBeenCalled()
+    errSpy.mockRestore()
+  })
+
+  it("returns 502 when wallets answers non-JSON", async () => {
+    globalThis.fetch = (async () =>
+      new Response("<html>gateway</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      })) as typeof fetch
+
+    const res = await app.request("/api/admin/recalc/status", { headers: adminHeaders })
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: "Upstream error" })
+  })
+
+  it("returns 502 when API_WALLETS_URL is not configured", async () => {
+    delete process.env.API_WALLETS_URL
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    const res = await app.request("/api/admin/recalc/status", { headers: adminHeaders })
+    expect(res.status).toBe(502)
+    const body = await res.json()
+    expect(body.error).toContain("API_WALLETS_URL")
+    expect(errSpy).toHaveBeenCalled()
+    errSpy.mockRestore()
+  })
+})
