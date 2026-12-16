@@ -9,6 +9,7 @@ import { CASH_AUDIT_JOB_NAME, registerCashAuditRoutes } from "./cash-audit.js"
 import { registerFxBackfillRoutes } from "./fx-backfill.js"
 import { registerMarketDataRoutes, setMarketDataDb } from "./market-data.js"
 import { registerBondCatalogueRoutes, setBondCatalogueDb } from "./bond-catalogue.js"
+import { registerRecalcStatusRoutes } from "./recalc-status.js"
 import { registerTopologyRoutes } from "./topology.js"
 import { registerListingOverrideRoutes, setListingOverridesDb } from "./listing-overrides.js"
 import { probeServiceMetas } from "./service-probe.js"
@@ -250,6 +251,8 @@ registerMarketDataRoutes(admin)
 registerBondCatalogueRoutes(admin)
 registerTopologyRoutes(admin)
 registerListingOverrideRoutes(admin)
+// pfire-docs #312 — recalculation status (proxies wallets /internal/recalc-status)
+registerRecalcStatusRoutes(admin)
 
 app.route("/api/admin", admin)
 
